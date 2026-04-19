@@ -1,14 +1,10 @@
 import sqlite3
 import os
 from datetime import datetime
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict, Optional
+
 
 DB_PATH = os.path.join(os.path.dirname(__file__), 'account.db')
-
-PRESET_CATEGORIES = {
-    '支出': ['餐饮', '交通', '购物', '娱乐', '其他'],
-    '收入': ['工资', '理财', '其他']
-}
 
 
 class Database:
@@ -147,86 +143,3 @@ class Database:
         conn.close()
         
         return [dict(row) for row in rows]
-
-    def get_statistics_by_category(self, year: int, month: int) -> Dict[str, Dict]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        
-        start_date = f'{year}-{month:02d}-01'
-        if month == 12:
-            end_date = f'{year + 1}-01-01'
-        else:
-            end_date = f'{year}-{month + 1:02d}-01'
-        
-        cursor.execute('''
-            SELECT type, category, SUM(amount) as total, COUNT(*) as count
-            FROM records 
-            WHERE date >= ? AND date < ?
-            GROUP BY type, category
-            ORDER BY type, total DESC
-        ''', (start_date, end_date))
-        
-        rows = cursor.fetchall()
-        conn.close()
-        
-        stats = {
-            '支出': {},
-            '收入': {}
-        }
-        
-        for row in rows:
-            record_type = row['type']
-            category = row['category']
-            stats[record_type][category] = {
-                'total': round(row['total'], 2),
-                'count': row['count']
-            }
-        
-        return stats
-
-    def get_monthly_summary(self, year: int, month: int) -> Dict:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        
-        start_date = f'{year}-{month:02d}-01'
-        if month == 12:
-            end_date = f'{year + 1}-01-01'
-        else:
-            end_date = f'{year}-{month + 1:02d}-01'
-        
-        cursor.execute('''
-            SELECT type, SUM(amount) as total
-            FROM records 
-            WHERE date >= ? AND date < ?
-            GROUP BY type
-        ''', (start_date, end_date))
-        
-        rows = cursor.fetchall()
-        conn.close()
-        
-        summary = {
-            '收入': 0.0,
-            '支出': 0.0,
-            '结余': 0.0
-        }
-        
-        for row in rows:
-            summary[row['type']] = round(row['total'], 2)
-        
-        summary['结余'] = round(summary['收入'] - summary['支出'], 2)
-        
-        return summary
-
-    def get_all_categories(self) -> Dict[str, List[str]]:
-        return PRESET_CATEGORIES
-
-    def get_distinct_dates(self) -> List[str]:
-        conn = self._get_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute('SELECT DISTINCT date FROM records ORDER BY date DESC')
-        rows = cursor.fetchall()
-        
-        conn.close()
-        
-        return [row['date'] for row in rows]
