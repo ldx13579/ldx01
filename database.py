@@ -3,118 +3,124 @@ import os
 from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 
+DB_PATH = os.path.join(os.path.dirname(__file__), 'account.db')
+
+PRESET_CATEGORIES = {
+    '支出': ['餐饮', '交通', '购物', '娱乐', '其他'],
+    '收入': ['工资', '理财', '其他']
+}
+
+
 class Database:
-    def __init__(self, db_path: str = None):
-        if db_path is None:
-            db_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'account.db')
+    def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
-        self.init_database()
-    
-    def get_connection(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.db_path)
-    
-    def init_database(self):
-        conn = self.get_connection()
+        self._init_database()
+
+    def _get_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_database(self):
+        conn = self._get_connection()
         cursor = conn.cursor()
         
         cursor.execute('''
-            CREATE TABLE IF NOT EXISTS categories (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE,
-                type TEXT NOT NULL
-            )
-        ''')
-        
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS transactions (
+            CREATE TABLE IF NOT EXISTS records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 type TEXT NOT NULL,
                 amount REAL NOT NULL,
                 category TEXT NOT NULL,
-                note TEXT,
+                note TEXT DEFAULT '',
                 date TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         ''')
         
-        cursor.execute('SELECT COUNT(*) FROM categories')
-        if cursor.fetchone()[0] == 0:
-            default_categories = [
-                ('餐饮', '支出'),
-                ('交通', '支出'),
-                ('购物', '支出'),
-                ('娱乐', '支出'),
-                ('工资', '收入'),
-                ('理财', '收入'),
-                ('其他', '支出')
-            ]
-            cursor.executemany('INSERT INTO categories (name, type) VALUES (?, ?)', default_categories)
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_date ON records(date)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_type ON records(type)')
+        cursor.execute('CREATE INDEX IF NOT EXISTS idx_category ON records(category)')
         
         conn.commit()
         conn.close()
-    
-    def add_transaction(self, trans_type: str, amount: float, category: str, note: str = '', date: str = None) -> int:
+
+    def add_record(self, record_type: str, amount: float, category: str, 
+                   note: str = '', date: str = None) -> int:
+        if amount < 0:
+            raise ValueError("金额不能为负数")
+        
+        amount = round(amount, 2)
+        
         if date is None:
             date = datetime.now().strftime('%Y-%m-%d')
-        created_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         
-        conn = self.get_connection()
+        conn = self._get_connection()
         cursor = conn.cursor()
+        
         cursor.execute('''
-            INSERT INTO transactions (type, amount, category, note, date, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (trans_type, amount, category, note, date, created_at))
-        trans_id = cursor.lastrowid
+            INSERT INTO records (type, amount, category, note, date)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (record_type, amount, category, note, date))
+        
+        record_id = cursor.lastrowid
         conn.commit()
         conn.close()
-        return trans_id
-    
-    def update_transaction(self, trans_id: int, trans_type: str, amount: float, category: str, note: str = '', date: str = None) -> bool:
-        conn = self.get_connection()
+        
+        return record_id
+
+    def update_record(self, record_id: int, record_type: str, amount: float, 
+                      category: str, note: str, date: str) -> bool:
+        if amount < 0:
+            raise ValueError("金额不能为负数")
+        
+        amount = round(amount, 2)
+        
+        conn = self._get_connection()
         cursor = conn.cursor()
+        
         cursor.execute('''
-            UPDATE transactions 
-            SET type=?, amount=?, category=?, note=?, date=?
-            WHERE id=?
-        ''', (trans_type, amount, category, note, date, trans_id))
-        rows_affected = cursor.rowcount
+            UPDATE records 
+            SET type = ?, amount = ?, category = ?, note = ?, date = ?
+            WHERE id = ?
+        ''', (record_type, amount, category, note, date, record_id))
+        
+        affected = cursor.rowcount > 0
         conn.commit()
         conn.close()
-        return rows_affected > 0
-    
-    def delete_transaction(self, trans_id: int) -> bool:
-        conn = self.get_connection()
+        
+        return affected
+
+    def delete_record(self, record_id: int) -> bool:
+        conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute('DELETE FROM transactions WHERE id=?', (trans_id,))
-        rows_affected = cursor.rowcount
+        
+        cursor.execute('DELETE FROM records WHERE id = ?', (record_id,))
+        affected = cursor.rowcount > 0
+        
         conn.commit()
         conn.close()
-        return rows_affected > 0
-    
-    def get_transaction_by_id(self, trans_id: int) -> Optional[Dict]:
-        conn = self.get_connection()
+        
+        return affected
+
+    def get_record(self, record_id: int) -> Optional[Dict]:
+        conn = self._get_connection()
         cursor = conn.cursor()
-        cursor.execute('SELECT * FROM transactions WHERE id=?', (trans_id,))
+        
+        cursor.execute('SELECT * FROM records WHERE id = ?', (record_id,))
         row = cursor.fetchone()
+        
         conn.close()
+        
         if row:
-            return self._row_to_dict(row)
+            return dict(row)
         return None
-    
-    def get_all_transactions(self) -> List[Dict]:
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT * FROM transactions ORDER BY date DESC, created_at DESC')
-        rows = cursor.fetchall()
-        conn.close()
-        return [self._row_to_dict(row) for row in rows]
-    
-    def get_transactions_by_filter(self, start_date: str = None, end_date: str = None, 
-                                    category: str = None, trans_type: str = None) -> List[Dict]:
-        conn = self.get_connection()
+
+    def get_records(self, start_date: str = None, end_date: str = None,
+                    record_type: str = None, category: str = None) -> List[Dict]:
+        conn = self._get_connection()
         cursor = conn.cursor()
         
-        query = 'SELECT * FROM transactions WHERE 1=1'
+        query = 'SELECT * FROM records WHERE 1=1'
         params = []
         
         if start_date:
@@ -125,46 +131,25 @@ class Database:
             query += ' AND date <= ?'
             params.append(end_date)
         
-        if category and category != '全部':
+        if record_type:
+            query += ' AND type = ?'
+            params.append(record_type)
+        
+        if category:
             query += ' AND category = ?'
             params.append(category)
         
-        if trans_type and trans_type != '全部':
-            query += ' AND type = ?'
-            params.append(trans_type)
-        
         query += ' ORDER BY date DESC, created_at DESC'
+        
         cursor.execute(query, params)
         rows = cursor.fetchall()
+        
         conn.close()
-        return [self._row_to_dict(row) for row in rows]
-    
-    def get_categories(self) -> List[Tuple[str, str]]:
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT name, type FROM categories ORDER BY type, name')
-        categories = cursor.fetchall()
-        conn.close()
-        return categories
-    
-    def get_expense_categories(self) -> List[str]:
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT name FROM categories WHERE type=? ORDER BY name', ('支出',))
-        categories = [row[0] for row in cursor.fetchall()]
-        conn.close()
-        return categories
-    
-    def get_income_categories(self) -> List[str]:
-        conn = self.get_connection()
-        cursor = conn.cursor()
-        cursor.execute('SELECT name FROM categories WHERE type=? ORDER BY name', ('收入',))
-        categories = [row[0] for row in cursor.fetchall()]
-        conn.close()
-        return categories
-    
-    def get_monthly_statistics(self, year: int, month: int) -> Dict:
-        conn = self.get_connection()
+        
+        return [dict(row) for row in rows]
+
+    def get_statistics_by_category(self, year: int, month: int) -> Dict[str, Dict]:
+        conn = self._get_connection()
         cursor = conn.cursor()
         
         start_date = f'{year}-{month:02d}-01'
@@ -174,53 +159,74 @@ class Database:
             end_date = f'{year}-{month + 1:02d}-01'
         
         cursor.execute('''
-            SELECT type, SUM(amount) as total, COUNT(*) as count
-            FROM transactions 
+            SELECT type, category, SUM(amount) as total, COUNT(*) as count
+            FROM records 
+            WHERE date >= ? AND date < ?
+            GROUP BY type, category
+            ORDER BY type, total DESC
+        ''', (start_date, end_date))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        
+        stats = {
+            '支出': {},
+            '收入': {}
+        }
+        
+        for row in rows:
+            record_type = row['type']
+            category = row['category']
+            stats[record_type][category] = {
+                'total': round(row['total'], 2),
+                'count': row['count']
+            }
+        
+        return stats
+
+    def get_monthly_summary(self, year: int, month: int) -> Dict:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        start_date = f'{year}-{month:02d}-01'
+        if month == 12:
+            end_date = f'{year + 1}-01-01'
+        else:
+            end_date = f'{year}-{month + 1:02d}-01'
+        
+        cursor.execute('''
+            SELECT type, SUM(amount) as total
+            FROM records 
             WHERE date >= ? AND date < ?
             GROUP BY type
         ''', (start_date, end_date))
         
-        result = {'income': 0, 'expense': 0, 'income_count': 0, 'expense_count': 0}
-        for row in cursor.fetchall():
-            if row[0] == '收入':
-                result['income'] = row[1]
-                result['income_count'] = row[2]
-            else:
-                result['expense'] = row[1]
-                result['expense_count'] = row[2]
+        rows = cursor.fetchall()
+        conn.close()
         
-        result['balance'] = result['income'] - result['expense']
+        summary = {
+            '收入': 0.0,
+            '支出': 0.0,
+            '结余': 0.0
+        }
         
-        cursor.execute('''
-            SELECT category, SUM(amount) as total
-            FROM transactions 
-            WHERE date >= ? AND date < ? AND type = ?
-            GROUP BY category
-            ORDER BY total DESC
-        ''', (start_date, end_date, '支出'))
+        for row in rows:
+            summary[row['type']] = round(row['total'], 2)
         
-        result['expense_by_category'] = {row[0]: row[1] for row in cursor.fetchall()}
+        summary['结余'] = round(summary['收入'] - summary['支出'], 2)
         
-        cursor.execute('''
-            SELECT category, SUM(amount) as total
-            FROM transactions 
-            WHERE date >= ? AND date < ? AND type = ?
-            GROUP BY category
-            ORDER BY total DESC
-        ''', (start_date, end_date, '收入'))
+        return summary
+
+    def get_all_categories(self) -> Dict[str, List[str]]:
+        return PRESET_CATEGORIES
+
+    def get_distinct_dates(self) -> List[str]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
         
-        result['income_by_category'] = {row[0]: row[1] for row in cursor.fetchall()}
+        cursor.execute('SELECT DISTINCT date FROM records ORDER BY date DESC')
+        rows = cursor.fetchall()
         
         conn.close()
-        return result
-    
-    def _row_to_dict(self, row) -> Dict:
-        return {
-            'id': row[0],
-            'type': row[1],
-            'amount': row[2],
-            'category': row[3],
-            'note': row[4],
-            'date': row[5],
-            'created_at': row[6]
-        }
+        
+        return [row['date'] for row in rows]
